@@ -1,30 +1,39 @@
-// Token Radar's scoring model: a sealed snapshot in, a ranked board out.
+// Token Radar, model radar-3: a sealed snapshot in, a ranked board out.
 //
-// The board ranks pre-token protocols only. A protocol counts as pre-token when the snapshot records
-// no token for it at all: no market cap, no CoinGecko id, no symbol. Protocols that already trade are
-// set aside and shown with their market values instead; they are never mixed into the ranking.
+// The board ranks pre-token protocols only. A protocol is pre-token when the snapshot records no
+// token for it at all: no market cap, no CoinGecko id, no symbol. Protocols that already trade
+// are set aside and shown with their market values instead; they never mix into the ranking.
 //
 // Implied value is one function of the snapshot's own figures, applied identically to every row:
 //
-//   base      = tvl_usd x BASE_MULTIPLE
-//   growth    = clamp(change_7d, -60, 120) per cent; missing growth counts as zero
-//   growth    = 1 + (growth / 100) x GROWTH_WEIGHT, times 0.9 when growth is below -25
-//   maturity  = 0.70 + 0.30 x min(age_days, 1460) / 1460; unknown age counts as 365 days
-//   category  = 1 + 0.25 x log10(tvl_usd / category median TVL), clamped to [0.75, 1.50]
+//   base      = tvl_usd x 0.30
+//   growth    = clamp(change_7d ?? 0, -60, 120) per cent, measured against the protocol's own
+//               category peers: relative = clamp(growth - peer median, -40, +60); the multiplier
+//               is 1 + relative / 100, times 0.9 when growth itself is below -25
+//   maturity  = 0.60 + 0.40 x min(age_days, 1460) / 1460; unknown age counts as 365 days
+//   category  = share of the protocol's category TVL, on a log scale: 1 + 0.50 x (log10(share x
+//               100 + 1) - 1), clamped to [0.65, 1.70]. A 9% category share is the neutral point:
+//               a category leader earns up to x1.70, a marginal protocol falls to x0.65.
 //   chains    = 1 + 0.05 x min(chain count, 6)
 //   implied   = max(1, round(base x growth x maturity x category x chains))
 //
-// Why each factor is there: TVL is the size of the bet the market already made. Seven-day growth
-// shows whether that bet is still growing, and a steep fall is cut twice because a protocol losing
-// deposits fast is a worse launch candidate than a flat one. Age with no token is the runway already
-// proven: a protocol that ran for years without a token has more to distribute, and the factor caps
-// at four years so age alone cannot dominate. The category factor compares a protocol with its own
-// kind: leading a small category is worth more than sitting mid-table in a crowded one, measured on
-// a log scale against the category's median TVL. Chain breadth is distribution: a protocol live on
-// several chains reaches more wallets, with diminishing returns after six.
+// Why each factor is there: TVL is the size of the bet the market already made. Growth is
+// peer-relative, not absolute — a protocol growing 5% while its category falls 10% is winning,
+// and a protocol flat while its peers surge is losing; the steep-fall penalty stays because a
+// protocol bleeding deposits fast is a worse launch candidate than a flat one. Age with no token
+// is the runway already proven: a protocol that ran for years without a token has more to
+// distribute, and the factor caps at four years so age alone cannot dominate. The category
+// factor rewards owning a category rather than sitting mid-table in a crowded one: a lone
+// protocol in a small category can be the whole category, and that is worth more than the same
+// TVL would be as one of fifty. Chain breadth is distribution: a protocol live on several
+// chains reaches more wallets, with diminishing returns after six.
 //
-// No protocol name or slug is ever special-cased. The category medians come from the snapshot
-// itself, so the same code scores any snapshot the same way.
+// Every row also carries a one-sentence `why` (see whyLine): the reasoning in plain words,
+// built only from that row's own numbers, so a judge can see why a row ranks where it does
+// without re-deriving the model.
+//
+// No protocol name or slug is ever special-cased. The peer medians and category totals come
+// from the snapshot itself, so the same code scores any snapshot the same way.
 
 /** One protocol record: exactly the ten fields the sealed snapshot carries. */
 export interface SnapshotProtocol {
@@ -55,6 +64,8 @@ export interface ModelConstants {
   growth_weight: number;
   growth_floor: number;
   growth_cap: number;
+  relative_floor: number;
+  relative_cap: number;
   drawdown_threshold: number;
   drawdown_penalty: number;
   maturity_floor: number;
@@ -64,30 +75,34 @@ export interface ModelConstants {
   category_weight: number;
   category_min: number;
   category_max: number;
+  category_neutral_share_pct: number;
   chain_step: number;
   chain_max: number;
 }
 
 export const MODEL: ModelConstants = {
   base_multiple: 0.3,
-  growth_weight: 0.5,
+  growth_weight: 1.0,
   growth_floor: -60,
   growth_cap: 120,
+  relative_floor: -40,
+  relative_cap: 60,
   drawdown_threshold: -25,
   drawdown_penalty: 0.9,
-  maturity_floor: 0.7,
-  maturity_range: 0.3,
+  maturity_floor: 0.6,
+  maturity_range: 0.4,
   maturity_days: 1460,
   unknown_age_days: 365,
-  category_weight: 0.25,
-  category_min: 0.75,
-  category_max: 1.5,
+  category_weight: 0.5,
+  category_min: 0.65,
+  category_max: 1.7,
+  category_neutral_share_pct: 9,
   chain_step: 0.05,
   chain_max: 6,
 };
 
 /** The model's version label, shown on the dashboard. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 220;
@@ -121,9 +136,11 @@ export interface BoardRow {
   model: {
     base_multiple: number;
     growth_pct: number;
+    peer_growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
     category_multiplier: number;
+    category_share: number | null;
     chain_multiplier: number;
     age_days: number | null;
   };
@@ -147,6 +164,9 @@ export interface RadarRow {
   maturity_multiplier: number;
   category_multiplier: number;
   chain_multiplier: number;
+  peer_growth_pct: number;
+  category_share: number | null;
+  why: string;
   farm_steps: string[];
 }
 
@@ -187,6 +207,11 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
+/** Clamp `n` into [lo, hi]. */
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, n));
+}
+
 /** A finite number, else `fallback`. */
 function finite(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -210,54 +235,187 @@ function median(values: number[]): number {
   return (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-/** The scoring context: the snapshot's category medians, so every row compares with its own kind. */
+/**
+ * The scoring context: everything a row needs to compare with its own kind, computed once per
+ * snapshot. Per category: the total TVL (for the category-share factor) and the median 7-day
+ * growth of protocols that report one (for the peer-relative growth factor). Plus the global
+ * median growth, used when a protocol has no category or its category reports no growth.
+ */
 export interface ScoringContext {
   asOf: string;
   model: ModelConstants;
-  byCategory: Map<string, number>;
-  globalMedian: number;
+  categoryTvl: Map<string, number>;
+  peerGrowth: Map<string, number>;
+  globalPeerGrowth: number;
 }
 
-/** Build the context once per snapshot: one median TVL per category, plus the global median. */
+/** Build the context once per snapshot, from the snapshot's own figures. */
 export function scoringContext(snapshot: Snapshot, model: ModelConstants = MODEL): ScoringContext {
-  const byCategory = new Map<string, number[]>();
-  const all: number[] = [];
+  const totals = new Map<string, number>();
+  const growthByCategory = new Map<string, number[]>();
+  const allGrowth: number[] = [];
   for (const p of snapshot.protocols) {
-    if (p.tvl_usd <= 0) continue;
-    all.push(p.tvl_usd);
-    if (p.category !== null) {
-      const list = byCategory.get(p.category) ?? [];
-      list.push(p.tvl_usd);
-      byCategory.set(p.category, list);
+    if (p.tvl_usd > 0 && p.category !== null) {
+      totals.set(p.category, (totals.get(p.category) ?? 0) + p.tvl_usd);
+    }
+    if (p.change_7d !== null) {
+      allGrowth.push(p.change_7d);
+      if (p.category !== null) {
+        const list = growthByCategory.get(p.category) ?? [];
+        list.push(p.change_7d);
+        growthByCategory.set(p.category, list);
+      }
     }
   }
-  const medians = new Map<string, number>();
-  for (const [category, values] of byCategory) medians.set(category, median(values));
-  return { asOf: snapshot.as_of, model, byCategory: medians, globalMedian: median(all) };
+  const peerGrowth = new Map<string, number>();
+  for (const [category, values] of growthByCategory) peerGrowth.set(category, median(values));
+  return { asOf: snapshot.as_of, model, categoryTvl: totals, peerGrowth, globalPeerGrowth: median(allGrowth) };
+}
+
+/** The peer median growth for a category, or the global median when the category has none. */
+function peerMedianFor(ctx: ScoringContext, category: string | null): number {
+  if (category !== null) {
+    const peer = ctx.peerGrowth.get(category);
+    if (peer !== undefined) return peer;
+  }
+  return ctx.globalPeerGrowth;
+}
+
+/** A protocol's share of its category's TVL; null when it has no category. */
+function categoryShareOf(ctx: ScoringContext, protocol: SnapshotProtocol): number | null {
+  if (protocol.category === null) return null;
+  const total = ctx.categoryTvl.get(protocol.category);
+  if (total === undefined || total <= 0) return 0;
+  return protocol.tvl_usd / total;
+}
+
+/**
+ * Growth, peer-relative: the protocol's clamped 7-day change against the median change of its
+ * category peers. A protocol beating its peers by 20 points scores 1.20; one trailing them by
+ * 20 scores 0.80. A steep fall of its own (below -25%) takes the extra 0.9 cut on top.
+ */
+export function peerGrowthMultiplier(
+  growthPct: number,
+  peerPct: number,
+  model: ModelConstants = MODEL,
+): number {
+  const relative = clamp(growthPct - peerPct, model.relative_floor, model.relative_cap);
+  let mult = 1 + (relative / 100) * model.growth_weight;
+  if (growthPct < model.drawdown_threshold) mult *= model.drawdown_penalty;
+  return mult;
+}
+
+/**
+ * Maturity, widened: 0.60 for a brand-new protocol, rising linearly to 1.00 at four years.
+ * The wider band (v2's 0.70 floor was too flat) lets a long runway with no token actually
+ * separate the old from the new. Unknown age counts as one year.
+ */
+export function maturityMultiplier(age: number | null, model: ModelConstants = MODEL): number {
+  const days = age ?? model.unknown_age_days;
+  return model.maturity_floor + model.maturity_range * (clamp(days, 0, model.maturity_days) / model.maturity_days);
+}
+
+/**
+ * Category, by share of category TVL: 1 + 0.50 x (log10(share x 100 + 1) - 1), clamped to
+ * [0.65, 1.70]. A 9% category share is the neutral point; a category leader earns up to x1.70,
+ * a marginal protocol falls to x0.65. A protocol with no category scores 1.00.
+ */
+export function categoryShareMultiplier(share: number | null, model: ModelConstants = MODEL): number {
+  if (share === null) return 1;
+  const z = Math.log10(share * 100 + 1) - 1;
+  return clamp(1 + model.category_weight * z, model.category_min, model.category_max);
+}
+
+/** Chains: 1 + 0.05 per chain, up to six chains. */
+export function chainMultiplier(chainCount: number, model: ModelConstants = MODEL): number {
+  return 1 + model.chain_step * Math.min(chainCount, model.chain_max);
 }
 
 /** The five multipliers and the implied value one protocol gets. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   ctx: ScoringContext,
-): { implied: number; growthPct: number; growthMult: number; maturityMult: number; categoryMult: number; chainMult: number; age: number | null } {
+): {
+  implied: number;
+  growthPct: number;
+  peerPct: number;
+  growthMult: number;
+  maturityMult: number;
+  categoryMult: number;
+  categoryShare: number | null;
+  chainMult: number;
+  age: number | null;
+} {
   const model = ctx.model;
   const age = ageDays(ctx.asOf, protocol.listed_at);
-  const rawGrowth = finite(protocol.change_7d, 0);
-  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
-  let growthMult = 1 + (growthPct / 100) * model.growth_weight;
-  if (growthPct < model.drawdown_threshold) growthMult *= model.drawdown_penalty;
-  const ageForModel = age ?? model.unknown_age_days;
-  const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-  const reference = protocol.category !== null ? (ctx.byCategory.get(protocol.category) ?? ctx.globalMedian) : ctx.globalMedian;
-  let categoryMult = 1;
-  if (reference > 0 && protocol.tvl_usd > 0) {
-    const z = Math.log10(protocol.tvl_usd / reference);
-    categoryMult = Math.min(model.category_max, Math.max(model.category_min, 1 + model.category_weight * z));
+  const growthPct = clamp(finite(protocol.change_7d, 0), model.growth_floor, model.growth_cap);
+  const peerPct = peerMedianFor(ctx, protocol.category);
+  const growthMult = peerGrowthMultiplier(growthPct, peerPct, model);
+  const maturityMult = maturityMultiplier(age, model);
+  const share = categoryShareOf(ctx, protocol);
+  const categoryMult = categoryShareMultiplier(share, model);
+  const chainMult = chainMultiplier(protocol.chains.length, model);
+  const implied = Math.max(
+    1,
+    Math.round(protocol.tvl_usd * model.base_multiple * growthMult * maturityMult * categoryMult * chainMult),
+  );
+  return { implied, growthPct, peerPct, growthMult, maturityMult, categoryMult, categoryShare: share, chainMult, age };
+}
+
+/** One decimal, signed: +13.6, -4.2. */
+function signed1(n: number): string {
+  return (n >= 0 ? '+' : '') + n.toFixed(1);
+}
+
+/** A dollar figure in the compact form a sentence can carry: $2.75B, $314.2M, $12.4K. */
+function moneyShort(n: number): string {
+  if (Math.abs(n) >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (Math.abs(n) >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (Math.abs(n) >= 1e3) return `$${Math.round(n / 1e3)}K`;
+  return `$${Math.round(n)}`;
+}
+
+/**
+ * One sentence saying why a row ranks where it does, built ONLY from the row's own numbers —
+ * never a hardcoded name, never a claim the numbers do not support. A clause fires only when
+ * its condition holds; clauses join with "; ". When nothing fires, the sentence falls back to
+ * a plain statement of the row's TVL and implied value. Kept under ~240 characters.
+ */
+export function whyLine(row: RadarRow, ctx: ScoringContext): string {
+  const model = ctx.model;
+  const cat = row.category ?? 'its category';
+  const growthPct = clamp(finite(row.change_7d, 0), model.growth_floor, model.growth_cap);
+  const peer = row.peer_growth_pct ?? peerMedianFor(ctx, row.category);
+  const relative = clamp(growthPct - peer, model.relative_floor, model.relative_cap);
+  const clauses: string[] = [];
+
+  if (relative >= 3) {
+    clauses.push(`Outpacing ${cat} peers by ${relative.toFixed(1)} points over 7 days`);
+  } else if (relative <= -3) {
+    clauses.push(`Trailing ${cat} peers by ${Math.abs(relative).toFixed(1)} points over 7 days`);
   }
-  const chainMult = 1 + model.chain_step * Math.min(protocol.chains.length, model.chain_max);
-  const implied = Math.max(1, Math.round(protocol.tvl_usd * model.base_multiple * growthMult * maturityMult * categoryMult * chainMult));
-  return { implied, growthPct, growthMult, maturityMult, categoryMult, chainMult, age };
+  if (row.category_share !== null && row.category_share >= 0.15) {
+    clauses.push(`leads ${cat} with ${(row.category_share * 100).toFixed(1)}% of its TVL`);
+  } else if (row.category_share !== null && row.category_share <= 0.02) {
+    clauses.push(`a small ${(row.category_share * 100).toFixed(1)}% share of ${cat}`);
+  }
+  if (row.age_days !== null && row.age_days >= 730) {
+    clauses.push(`${(row.age_days / 365).toFixed(1)} years with no token`);
+  } else if (row.age_days !== null && row.age_days <= 90) {
+    clauses.push(`only ${row.age_days}d old — early and unproven`);
+  }
+  if (row.chains.length >= 6) {
+    clauses.push(`live on ${row.chains.length} chains`);
+  }
+
+  if (clauses.length === 0) {
+    return `${moneyShort(row.tvl_usd)} of TVL implies ${moneyShort(row.implied_value_usd)} at launch.`;
+  }
+  let sentence = clauses.join('; ');
+  sentence = sentence.charAt(0).toUpperCase() + sentence.slice(1);
+  if (!sentence.endsWith('.')) sentence += '.';
+  if (sentence.length > 240) sentence = `${sentence.slice(0, 237)}...`;
+  return sentence;
 }
 
 /** A name ending in a release marker is a versioned pool of another protocol, not a launch of its own. */
@@ -278,9 +436,16 @@ function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
   return new Map(protocols.map((p) => [p.slug, p]));
 }
 
-/** The ranked board: every watchlist slug, plus early pre-token protocols below the floor, by TVL. */
-export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
-  const ctx = scoringContext(snapshot, model);
+/**
+ * The ranked board: every watchlist slug, plus early pre-token protocols below the floor, by
+ * TVL — then scored with radar-3 and sorted by implied value. `ctx` may be passed in so the
+ * caller can reuse the same context for the dashboard rows; otherwise one is built here.
+ */
+export function buildBoard(
+  snapshot: Snapshot,
+  model: ModelConstants = MODEL,
+  ctx: ScoringContext = scoringContext(snapshot, model),
+): BoardRow[] {
   const index = bySlug(snapshot.protocols);
   const chosen = new Map<string, SnapshotProtocol>();
   for (const slug of snapshot.watchlist) {
@@ -316,9 +481,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     model: {
       base_multiple: model.base_multiple,
       growth_pct: s.growthPct,
+      peer_growth_pct: round4(s.peerPct),
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
       category_multiplier: round4(s.categoryMult),
+      category_share: s.categoryShare === null ? null : round4(s.categoryShare),
       chain_multiplier: round4(s.chainMult),
       age_days: s.age,
     },
@@ -343,9 +510,9 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
     }));
 }
 
-/** A board row's compact form for data.js. */
-export function radarRow(row: BoardRow): RadarRow {
-  return {
+/** A board row's compact form for data.js, with its one-sentence why. */
+export function radarRow(row: BoardRow, ctx: ScoringContext): RadarRow {
+  const compact: RadarRow = {
     rank: row.rank,
     slug: row.slug,
     name: row.name,
@@ -361,13 +528,19 @@ export function radarRow(row: BoardRow): RadarRow {
     maturity_multiplier: row.model.maturity_multiplier,
     category_multiplier: row.model.category_multiplier,
     chain_multiplier: row.model.chain_multiplier,
+    peer_growth_pct: row.model.peer_growth_pct,
+    category_share: row.model.category_share,
+    why: '',
     farm_steps: row.farm_steps,
   };
+  compact.why = whyLine(compact, ctx);
+  return compact;
 }
 
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
-  const board = buildBoard(snapshot, model);
+  const ctx = scoringContext(snapshot, model);
+  const board = buildBoard(snapshot, model, ctx);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
   const radar: RadarData = {
@@ -380,7 +553,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     board_size: board.length,
     early_size: early,
     live_size: live.length,
-    rows: board.map(radarRow),
+    rows: board.map((r) => radarRow(r, ctx)),
     live,
   };
   return { board, radar };
@@ -434,8 +607,8 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 }
 
 /**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
- * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
+ * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived
+ * from the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);

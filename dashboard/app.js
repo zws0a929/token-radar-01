@@ -151,17 +151,31 @@
 
   function scoringPanel() {
     var m = DATA.model;
+    var top = DATA.rows[0];
+    var worked = null;
+    if (top) {
+      var tvlM = '$' + (top.tvl_usd / 1e6).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + 'M';
+      var impliedM = '$' + (top.implied_value_usd / 1e6).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + 'M';
+      worked = el('div', { class: 'worked' },
+        el('b', { text: 'Worked example — rank #1, live from the board: ' }),
+        el('span', { text: '#' + top.rank + ' ' + top.name + ': ' + tvlM + ' x ' + m.base_multiple.toFixed(2) +
+          ' x ' + top.growth_multiplier.toFixed(2) + ' x ' + top.maturity_multiplier.toFixed(2) +
+          ' x ' + top.category_multiplier.toFixed(2) + ' x ' + top.chain_multiplier.toFixed(2) +
+          ' = ' + impliedM })
+      );
+    }
     return el('section', { class: 'panel scoring' },
       el('h2', { text: 'How the radar scores' }),
       el('p', { class: 'sub', text: 'One function scores every protocol from the snapshot figures alone. No name is special-cased and no row is hand-picked.' }),
       el('div', { class: 'formula' },
         'implied = round( tvl x ' + m.base_multiple + ' x growth x maturity x category x chains )'
       ),
+      worked,
       el('div', { class: 'factors' },
         el('div', { class: 'factor' }, el('b', { text: 'Size' }), el('span', { text: 'TVL times ' + m.base_multiple + ': the bet the market already made.' })),
-        el('div', { class: 'factor' }, el('b', { text: 'Growth' }), el('span', { text: 'Seven-day TVL change, clamped to ' + m.growth_floor + '% .. +' + m.growth_cap + '%, weight ' + m.growth_weight + '; a fall past ' + m.drawdown_threshold + '% takes an extra 10% cut.' })),
+        el('div', { class: 'factor' }, el('b', { text: 'Growth, vs peers' }), el('span', { text: 'Seven-day TVL change, clamped to ' + m.growth_floor + '% .. +' + m.growth_cap + '%, measured against the median change of its own category peers (clamped to ' + m.relative_floor + '% .. +' + m.relative_cap + '%); a fall past ' + m.drawdown_threshold + '% takes an extra 10% cut.' })),
         el('div', { class: 'factor' }, el('b', { text: 'Maturity' }), el('span', { text: 'Age with no token, from ' + m.maturity_floor + ' up to 1.00 over ' + m.maturity_days + ' days; unknown age counts as ' + m.unknown_age_days + ' days.' })),
-        el('div', { class: 'factor' }, el('b', { text: 'Category' }), el('span', { text: 'TVL against the category median on a log scale, ' + m.category_min + ' .. ' + m.category_max + ': leading a small category beats mid-table in a big one.' })),
+        el('div', { class: 'factor' }, el('b', { text: 'Category share' }), el('span', { text: 'Share of the category TVL on a log scale, ' + m.category_min + ' .. ' + m.category_max + ': a ' + m.category_neutral_share_pct + '% share is neutral, a category leader earns up to x1.70 and a marginal protocol falls to x0.65.' })),
         el('div', { class: 'factor' }, el('b', { text: 'Chains' }), el('span', { text: 'One plus ' + m.chain_step + ' per chain, up to ' + m.chain_max + ' chains: wider distribution reaches more wallets.' }))
       )
     );
@@ -200,7 +214,8 @@
         el('td', { class: 'num', text: String(r.rank) }),
         el('td', null, el('div', { class: 'name' },
           el('b', { text: r.name }),
-          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + chainsOf(r) })
+          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + chainsOf(r) }),
+          r.why ? el('span', { class: 'why', text: r.why }) : null
         )),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: growth }),
@@ -258,6 +273,12 @@
     var row = findRow(state.selected);
     if (!row) return null;
     var steps = row.farm_steps || [];
+    var peerText = row.peer_growth_pct === null || row.peer_growth_pct === undefined
+      ? 'no peer median reported'
+      : 'peers ' + fmtPct(row.peer_growth_pct) + ' over 7 days';
+    var shareText = row.category_share === null || row.category_share === undefined
+      ? 'no category share'
+      : (row.category_share * 100).toFixed(1) + '% of its category TVL';
     return el('section', { class: 'panel detail', id: 'detail', 'aria-label': 'Protocol detail' },
       el('div', { class: 'detail-head' },
         el('div', null,
@@ -267,11 +288,15 @@
         ),
         el('button', { class: 'close', type: 'button', text: 'Close', onclick: function () { state.selected = null; writeHash(); render(); } })
       ),
+      row.why ? el('p', { class: 'why-lede', text: row.why }) : null,
+      el('p', { class: 'sub', text: 'Vs its category: ' + peerText + '; this protocol holds ' + shareText + '.' }),
       el('div', { class: 'detail-section' },
         el('h3', { text: 'Implied value' }),
         el('div', { class: 'breakdown' },
           el('div', null, el('span', { text: 'TVL' }), el('b', { text: fmtUsd(row.tvl_usd) })),
           el('div', null, el('span', { text: 'Seven-day growth' }), el('b', { text: fmtPct(row.change_7d) })),
+          el('div', null, el('span', { text: 'Peer median growth' }), el('b', { text: fmtPct(row.peer_growth_pct) })),
+          el('div', null, el('span', { text: 'Category share' }), el('b', { text: row.category_share === null || row.category_share === undefined ? 'n/a' : (row.category_share * 100).toFixed(1) + '%' })),
           el('div', null, el('span', { text: 'Age with no token' }), el('b', { text: fmtAge(row.age_days) })),
           el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { text: fmtMult(row.growth_multiplier) })),
           el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { text: fmtMult(row.maturity_multiplier) })),

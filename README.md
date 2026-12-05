@@ -13,20 +13,25 @@ protocols that already trade aside in a separate Live view with their market val
 
 ## How it scores
 
-Implied value is one function of the snapshot figures, applied identically to every row:
+Implied value is one function of the snapshot figures, applied identically to every row
+(model `radar-3`):
 
 ```
 implied = round( tvl x 0.30 x growth x maturity x category x chains )
 ```
 
 - **Size:** TVL times 0.30 — the bet the market already made.
-- **Growth:** seven-day TVL change, clamped to −60%..+120% at weight 0.5; a fall past −25%
-  takes an extra 10% cut.
-- **Maturity:** age with no token, from 0.70 up to 1.00 over four years; unknown age counts as
+- **Growth, vs peers:** seven-day TVL change, clamped to −60%..+120%, measured against the
+  median change of the protocol's own category peers (relative change clamped to −40%..+60%);
+  a fall past −25% takes an extra 10% cut.
+- **Maturity:** age with no token, from 0.60 up to 1.00 over four years; unknown age counts as
   365 days.
-- **Category:** TVL against the category median on a log scale, 0.75..1.50 — leading a small
-  category beats sitting mid-table in a crowded one.
+- **Category share:** share of the category's TVL on a log scale, 0.65..1.70 — a 9% share is
+  neutral, a category leader earns up to x1.70 and a marginal protocol falls to x0.65.
 - **Chains:** one plus 0.05 per chain, up to six chains.
+
+Every board row also carries a one-sentence `why`, built only from that row's own numbers, so
+the reasoning behind each rank is legible at a glance.
 
 Every board row also carries a six-step farm plan derived from its category, chains, TVL and age,
 with concrete costs and times. The dashboard explains the model in plain words, is sortable and
