@@ -1,0 +1,63 @@
+# Token Radar
+
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/zws0a929/token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/zws0a929/token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
+Entered in [make.fun's "Build the best token launch radar" bounty](https://make.fun/bounty/token-radar-01) ($1,325). Referral: https://make.fun/r/81228bnq
+
+Token Radar ranks pre-token DeFi protocols by implied value, from a sealed DefiLlama snapshot
+(758 protocols as of 2026-11-14). The board covers all 40 watchlist protocols — at least $50M of
+TVL with no token on record — plus early pre-token protocols below that floor, and sets the
+protocols that already trade aside in a separate Live view with their market values.
+
+## How it scores
+
+Implied value is one function of the snapshot figures, applied identically to every row:
+
+```
+implied = round( tvl x 0.30 x growth x maturity x category x chains )
+```
+
+- **Size:** TVL times 0.30 — the bet the market already made.
+- **Growth:** seven-day TVL change, clamped to −60%..+120% at weight 0.5; a fall past −25%
+  takes an extra 10% cut.
+- **Maturity:** age with no token, from 0.70 up to 1.00 over four years; unknown age counts as
+  365 days.
+- **Category:** TVL against the category median on a log scale, 0.75..1.50 — leading a small
+  category beats sitting mid-table in a crowded one.
+- **Chains:** one plus 0.05 per chain, up to six chains.
+
+Every board row also carries a six-step farm plan derived from its category, chains, TVL and age,
+with concrete costs and times. The dashboard explains the model in plain words, is sortable and
+filterable, and opens any protocol at `#detail=<slug>`.
+
+## Run it
+
+Node 22, standard library only — no install step.
+
+```sh
+MAKEFUN_OUTPUT_DIR=out node main.ts --input <path to snapshot.json or its directory>
+```
+
+That writes `out/board.json`, `out/data.js`, `out/dashboard/`, `out/screenshots/` and
+`out/dossier.json` (written last, via the vendored make.fun library). Two runs write
+byte-identical bytes. In the grader's container the input lives at `/input/snapshot.json` and
+the output at `/output`.
+
+## Layout
+
+- `main.ts` — reads the snapshot, builds the board, writes the outputs.
+- `lib/model.ts` — the scoring model, the board builder and the farm plans.
+- `dashboard/` — the static page: `index.html`, `app.css`, `app.js`.
+- `screenshots/` — renders of the dashboard: the board, a detail view, a filtered view.
+- `vendor/makefun-board.ts` — make.fun's dossier library, shipped as-is.
+
+## Notes
+
+- Implied value is a model, not a price and not investment advice.
+- The snapshot is sealed: every run and the grade read the same bytes.
+- The board ranks pre-token protocols only. A protocol counts as pre-token when the snapshot
+  records no market cap, no CoinGecko id and no symbol for it.
+
+<sub>Entered on [make.fun](https://make.fun/?ref=81228bnq&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
