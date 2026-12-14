@@ -37,6 +37,23 @@ Every board row also carries a six-step farm plan derived from its category, cha
 with concrete costs and times. The dashboard explains the model in plain words, is sortable and
 filterable, and opens any protocol at `#detail=<slug>`.
 
+## Dashboard tools
+
+- **Filters:** search (`/` focuses it), category, and chain — every chain on the board with its
+  row count (`#chain=Ethereum`).
+- **Pin & compare:** pin up to four rows (`#pins=<slug>,<slug>`) to line them up side by side —
+  rank, implied value, TVL, 7d change, age, category, chains, all four multipliers and the
+  `why` line.
+- **CSV export:** downloads the currently filtered, currently sorted board as CSV, built in-page.
+- **Live model sandbox:** sliders for the base multiple and the growth / maturity / category /
+  chain weights recompute every row in-page from its stored multipliers
+  (`implied' = tvl x base' x growth^wg x maturity^wm x category^wc x chains^wch`) and re-rank
+  the board live, with the shipped rank kept under each sandbox rank and a one-click reset.
+  At the shipped settings the board is exactly the published ranking — the sandbox is the proof
+  no row is hard-coded. Open it with `#sandbox=1`, or pre-weighted, e.g. `#sandbox=0.45,1.6,0.6,1.2,1`.
+- **Detail tabs:** each protocol opens with Overview / Model / Farm plan tabs
+  (`#detail=<slug>&view=model`).
+
 ## Run it
 
 Node 22, standard library only — no install step.
